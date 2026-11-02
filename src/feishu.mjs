@@ -37,7 +37,9 @@ export const buildFeishuDigest = ({ date, papers, trends = [], model }) => {
   return lines.join('\n').slice(0, 28_000);
 };
 
-export const resolveFeishuTarget = (config) => config.feishuRecipientChatId
+// The group remains available to independent reset alerts. A private-only
+// digest must never fall back to it, even when the owner id is missing.
+export const resolveFeishuTarget = (config) => !config.feishuDigestPrivateOnly && config.feishuRecipientChatId
   ? { id: config.feishuRecipientChatId, type: 'chat_id', channel: 'feishu-group' }
   : { id: config.feishuRecipientOpenId, type: 'open_id', channel: 'feishu-private' };
 
