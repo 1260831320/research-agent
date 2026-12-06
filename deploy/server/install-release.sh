@@ -127,13 +127,19 @@ append_env_if_missing() {
   fi
 }
 append_env_if_missing FEISHU_RESEARCH_ENABLED 1
+append_env_if_missing FEISHU_RESEARCH_DIGEST_PRIVATE_ONLY 1
 append_env_if_missing FEISHU_RESEARCH_APP_ID "${FEISHU_CUSTOM_APP_ID}"
 append_env_if_missing FEISHU_RESEARCH_APP_SECRET "${FEISHU_CUSTOM_APP_SECRET}"
 append_env_if_missing FEISHU_RESEARCH_RECIPIENT_OPEN_ID "${FEISHU_RESEARCH_RECIPIENT_OPEN_ID}"
 append_env_if_missing CODEX_RESETS_ENABLED 0
-append_env_if_missing CODEX_RESETS_POLL_SECONDS 300
+append_env_if_missing CODEX_RESETS_POLL_SECONDS 900
 append_env_if_missing CODEX_RESETS_JITTER_SECONDS 60
 append_env_if_missing CODEX_RESETS_TIMEOUT_MS 12000
+append_env_if_missing AGY_RESETS_ENABLED 0
+append_env_if_missing AGY_RESETS_MCP_URL https://antigravityreset.online/mcp
+append_env_if_missing AGY_RESETS_POLL_SECONDS 900
+append_env_if_missing AGY_RESETS_JITTER_SECONDS 60
+append_env_if_missing AGY_RESETS_TIMEOUT_MS 15000
 upsert_env() {
   local name="$1"
   local value="$2"
@@ -147,11 +153,21 @@ upsert_env() {
 if [[ -n "${FEISHU_RESEARCH_CHAT_ID:-}" ]]; then
   upsert_env FEISHU_RESEARCH_CHAT_ID "${FEISHU_RESEARCH_CHAT_ID}"
 fi
+if [[ -n "${FEISHU_RESET_RECIPIENT_OPEN_IDS:-}" ]]; then
+  upsert_env FEISHU_RESET_RECIPIENT_OPEN_IDS "${FEISHU_RESET_RECIPIENT_OPEN_IDS}"
+else
+  append_env_if_missing FEISHU_RESET_RECIPIENT_OPEN_IDS "${FEISHU_RESEARCH_RECIPIENT_OPEN_ID}"
+fi
 # Existing installations keep app.env across releases, so an explicit upsert
-# is required for the production model migration.
+# is required for the production model migration and reset poll intervals.
 upsert_env BAILIAN_MODEL qwen3.8-max
+upsert_env CODEX_RESETS_POLL_SECONDS "${CODEX_RESETS_POLL_SECONDS:-900}"
+upsert_env AGY_RESETS_POLL_SECONDS "${AGY_RESETS_POLL_SECONDS:-900}"
 if [[ "${ENABLE_CODEX_RESETS:-0}" == '1' ]]; then
   upsert_env CODEX_RESETS_ENABLED 1
+fi
+if [[ "${ENABLE_AGY_RESETS:-0}" == '1' ]]; then
+  upsert_env AGY_RESETS_ENABLED 1
 fi
 
 if [[ "$(stat -c '%a' "${ENV_FILE}")" != '600' ]]; then
@@ -220,6 +236,18 @@ if [[ "${ENABLE_CODEX_RESETS:-0}" == '1' ]]; then
     sleep 5
   done
   curl --fail --silent --max-time 5 http://127.0.0.1:8787/codex-resets/status \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["enabled"] and d["monitor"]["initialized_at"]'
+fi
+
+if [[ "${ENABLE_AGY_RESETS:-0}" == '1' ]]; then
+  for _ in $(seq 1 30); do
+    if curl --fail --silent --max-time 5 http://127.0.0.1:8787/agy-resets/status \
+      | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("enabled") and (d.get("monitor") or {}).get("initialized_at") else 1)'; then
+      break
+    fi
+    sleep 5
+  done
+  curl --fail --silent --max-time 5 http://127.0.0.1:8787/agy-resets/status \
     | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["enabled"] and d["monitor"]["initialized_at"]'
 fi
 

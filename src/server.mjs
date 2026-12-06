@@ -6,12 +6,14 @@ import { checkDatabase, initializeDatabase } from './database.mjs';
 import { deliverReport } from './delivery.mjs';
 import { runCollector } from './collector.mjs';
 import { startResetMonitor } from './codex-resets.mjs';
+import { startAgyResetMonitor } from './agy-resets.mjs';
 
 const config = loadConfig();
 let activeRun = null;
 
 await initializeDatabase(config);
 const resetMonitor = startResetMonitor(config, { isBusy: () => Boolean(activeRun) });
+const agyResetMonitor = startAgyResetMonitor(config, { isBusy: () => Boolean(activeRun) });
 
 const json = (response, status, body) => {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -34,12 +36,20 @@ const server = http.createServer(async (request, response) => {
       running: Boolean(activeRun),
       model: config.bailianModel,
       database,
-      codexResets: resetMonitor.snapshot()
+      codexResets: resetMonitor.snapshot(),
+      agyResets: agyResetMonitor.snapshot()
     });
   }
   if (request.method === 'GET' && requestPath === '/codex-resets/status') {
     try {
       return json(response, 200, await resetMonitor.summary());
+    } catch (error) {
+      return json(response, 503, { ok: false, error: error.message });
+    }
+  }
+  if (request.method === 'GET' && requestPath === '/agy-resets/status') {
+    try {
+      return json(response, 200, await agyResetMonitor.summary());
     } catch (error) {
       return json(response, 503, { ok: false, error: error.message });
     }
@@ -82,7 +92,7 @@ server.listen(config.port, '0.0.0.0', () => {
 for (const event of ['SIGTERM', 'SIGINT']) {
   process.once(event, async () => {
     server.close();
-    await resetMonitor.stop();
+    await Promise.all([resetMonitor.stop(), agyResetMonitor.stop()]);
     process.exit(0);
   });
 }

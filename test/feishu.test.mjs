@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildFeishuDigest, resolveFeishuTarget, sendFeishuAlert, sendFeishuDigest } from '../src/feishu.mjs';
+import {
+  buildFeishuDigest, clearFeishuTokenCache, resolveFeishuTarget,
+  sendFeishuAlert, sendFeishuDigest, sendFeishuText
+} from '../src/feishu.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { resetTargets } from '../src/codex-resets.mjs';
 
@@ -158,4 +161,82 @@ test('private-only digest retries only the owner when private delivery is reject
     assert.match(send.url, /receive_id_type=open_id$/);
     assert.equal(send.body.receive_id, 'ou_owner');
   }
+});
+
+test('reset recipients support multiple open_ids without leaking paper digests or error alerts to extra recipients', async (t) => {
+  const keys = ['FEISHU_RESEARCH_RECIPIENT_OPEN_ID', 'FEISHU_RESET_RECIPIENT_OPEN_IDS', 'FEISHU_RESEARCH_DIGEST_PRIVATE_ONLY', 'CODEX_RESETS_POLL_SECONDS', 'AGY_RESETS_POLL_SECONDS'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  try {
+    delete process.env.CODEX_RESETS_POLL_SECONDS;
+    delete process.env.AGY_RESETS_POLL_SECONDS;
+    process.env.FEISHU_RESEARCH_RECIPIENT_OPEN_ID = 'ou_owner';
+    process.env.FEISHU_RESET_RECIPIENT_OPEN_IDS = 'ou_owner, ou_colleague, ou_owner';
+    process.env.FEISHU_RESEARCH_DIGEST_PRIVATE_ONLY = '1';
+    const loaded = loadConfig();
+    assert.equal(loaded.codexResetsPollMs, 900_000);
+    assert.equal(loaded.agyResetsPollMs, 900_000);
+    assert.deepEqual(loaded.feishuResetRecipientOpenIds, ['ou_owner', 'ou_colleague']);
+    const merged = {
+      ...loaded,
+      ...config,
+      feishuRecipientOpenId: loaded.feishuRecipientOpenId,
+      feishuResetRecipientOpenIds: loaded.feishuResetRecipientOpenIds,
+      feishuDigestPrivateOnly: loaded.feishuDigestPrivateOnly,
+      databaseUrl: 'postgresql://unused/test'
+    };
+    assert.deepEqual(resetTargets(merged), [
+      { type: 'chat_id', id: 'oc_group' },
+      { type: 'open_id', id: 'ou_owner' },
+      { type: 'open_id', id: 'ou_colleague' }
+    ]);
+    assert.deepEqual(resolveFeishuTarget(merged), {
+      id: 'ou_owner', type: 'open_id', channel: 'feishu-private'
+    });
+
+    const sends = [];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      if (String(url).includes('/auth/')) {
+        return { ok: true, status: 200, json: async () => ({ code: 0, tenant_access_token: 'test-token' }) };
+      }
+      sends.push(JSON.parse(options.body));
+      return { ok: true, status: 200, json: async () => ({ code: 0, data: { message_id: `om_${sends.length}` } }) };
+    });
+    await sendFeishuDigest(report, merged);
+    await sendFeishuAlert('Empty digest', merged);
+    assert.deepEqual(sends.map((s) => s.receive_id), ['ou_owner', 'ou_owner']);
+
+    process.env.FEISHU_RESET_RECIPIENT_OPEN_IDS = 'ou_owner,bad_id';
+    assert.throws(() => resetTargets({ ...merged, feishuResetRecipientOpenIds: loadConfig().feishuResetRecipientOpenIds }));
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test('Feishu token cache reuses unexpired tokens and evicts on invalid-token response', async (t) => {
+  clearFeishuTokenCache();
+  t.after(() => clearFeishuTokenCache());
+  let authCalls = 0;
+  let sendCalls = 0;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (String(url).includes('/auth/')) {
+      authCalls += 1;
+      return new Response(JSON.stringify({ code: 0, tenant_access_token: `tok_${authCalls}`, expire: 7200 }));
+    }
+    sendCalls += 1;
+    if (sendCalls === 3) {
+      return new Response(JSON.stringify({ code: 99991663, msg: 'invalid token' }), { status: 400 });
+    }
+    return new Response(JSON.stringify({ code: 0, data: { message_id: `om_${sendCalls}` } }));
+  });
+  const cfg = { ...config, feishuAppId: 'cache-app', feishuAppSecret: 'cache-secret' };
+  const target = { type: 'open_id', id: 'ou_owner' };
+  await sendFeishuText('msg1', cfg, target);
+  await sendFeishuText('msg2', cfg, target);
+  assert.equal(authCalls, 1);
+  await assert.rejects(() => sendFeishuText('msg3', cfg, target), /99991663/);
+  await sendFeishuText('msg4', cfg, target);
+  assert.equal(authCalls, 2);
 });
