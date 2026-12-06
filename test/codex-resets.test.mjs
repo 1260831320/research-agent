@@ -23,9 +23,9 @@ const config = {
 test('full and banked messages have GMT+8 time, source credit and distinct target UUIDs', () => {
   const full = event('1');
   assert.match(buildResetMessage(full), /Full reset/);
-  assert.match(buildResetMessage(full), /08:30:00 GMT\+8/);
+  assert.match(buildResetMessage(full), /08:30:00 北京时间（UTC\+8）/);
   assert.match(buildResetMessage(event('1', 'banked')), /储备重置额度/);
-  assert.match(buildResetMessage(full), /https:\/\/codex-resets.com/);
+  assert.match(buildResetMessage(full), /https:\/\/codex-resets\.com/);
   const [group, user] = resetTargets(config);
   assert.notEqual(deliveryUuid(full, group), deliveryUuid(full, user));
   assert.notEqual(deliveryUuid(full, group), deliveryUuid(event('1', 'banked'), group));
@@ -35,7 +35,9 @@ test('full and banked messages have GMT+8 time, source credit and distinct targe
 test('forecast/scheduled records do not trigger; invalid events and cursors fail closed', () => {
   const envelope = (data, pagination = { has_more: false, next_cursor: null }) => ({ data, pagination });
   assert.equal(validateResetPage(envelope([event('1', 'regular', { status: 'scheduled' })])).events.length, 0);
+  assert.equal(validateResetPage(envelope([event('1', 'regular', { source: { type: 'official_blog', url: 'https://openai.com/x' } })])).events.length, 1);
   assert.throws(() => validateResetPage(envelope([event('1', 'forecast')])));
+  assert.throws(() => validateResetPage(envelope([event('1', 'regular', { source: { type: '' } })])));
   assert.throws(() => validateResetPage(envelope([event('1', 'regular', { announced_at: 'bad' })])));
   assert.throws(() => validateResetPage(envelope([], { has_more: true, next_cursor: '../bad' })));
   assert.equal(retryAfterMs('120', 0), 120000);
@@ -76,7 +78,12 @@ test('PostgreSQL monitor integration: baseline, fanout, locks, restart, retries 
     const db = new pg.Pool({ connectionString: config.databaseUrl });
     const store = createResetStore(config);
     t.after(async () => { await store.close(); await db.end(); });
-    await db.query(await readFile(new URL('../db/schema.sql', import.meta.url), 'utf8'));
+    await db.query('SELECT pg_advisory_lock(724311, 99)');
+    try {
+      await db.query(await readFile(new URL('../db/schema.sql', import.meta.url), 'utf8'));
+    } finally {
+      await db.query('SELECT pg_advisory_unlock(724311, 99)');
+    }
     const clear = async () => db.query('TRUNCATE research_codex_deliveries, research_codex_events, research_codex_monitor');
     const due = async () => db.query("UPDATE research_codex_monitor SET next_poll_at = NOW() - interval '1 second'");
     const sent = [];

@@ -1,8 +1,19 @@
 const BASE_URL = 'https://open.feishu.cn/open-apis';
+const INVALID_TOKEN_CODES = new Set([99991661, 99991663, 99991668]);
+const tokenCache = new Map();
+
+export const clearFeishuTokenCache = () => tokenCache.clear();
+
+const tokenCacheKey = (config) => `${config.feishuAppId}:${config.feishuAppSecret}`;
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 const requestToken = async (config, signal) => {
+  const key = tokenCacheKey(config);
+  const cached = tokenCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.token;
+  }
   const response = await fetch(`${BASE_URL}/auth/v3/tenant_access_token/internal`, {
     method: 'POST',
     signal,
@@ -12,6 +23,12 @@ const requestToken = async (config, signal) => {
   const body = await response.json();
   if (!response.ok || body.code !== 0 || !body.tenant_access_token) {
     throw new Error(`Feishu token request failed: HTTP ${response.status}, code ${body.code ?? 'unknown'}`);
+  }
+  if (Number.isFinite(body.expire) && body.expire > 300) {
+    tokenCache.set(key, {
+      token: body.tenant_access_token,
+      expiresAt: Date.now() + (body.expire - 300) * 1000
+    });
   }
   return body.tenant_access_token;
 };
@@ -37,7 +54,9 @@ export const buildFeishuDigest = ({ date, papers, trends = [], model }) => {
   return lines.join('\n').slice(0, 28_000);
 };
 
-export const resolveFeishuTarget = (config) => config.feishuRecipientChatId
+// The group remains available to independent reset alerts. A private-only
+// digest must never fall back to it, even when the owner id is missing.
+export const resolveFeishuTarget = (config) => !config.feishuDigestPrivateOnly && config.feishuRecipientChatId
   ? { id: config.feishuRecipientChatId, type: 'chat_id', channel: 'feishu-group' }
   : { id: config.feishuRecipientOpenId, type: 'open_id', channel: 'feishu-private' };
 
@@ -70,6 +89,9 @@ const sendOnce = async (digest, config, target, signal, uuid) => {
     throw error;
   }
   if (!response.ok || body.code !== 0) {
+    if (INVALID_TOKEN_CODES.has(body?.code)) {
+      tokenCache.delete(tokenCacheKey(config));
+    }
     const error = new Error(`Feishu message failed: HTTP ${response.status}, code ${body.code ?? 'unknown'} ${String(body.msg || '').slice(0, 120)}`);
     error.deliveryUncertain = false;
     throw error;

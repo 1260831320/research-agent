@@ -28,6 +28,10 @@ reports/YYYY-MM-DD.md + JSON + latest.md
 
 原有质量评分保持不变：方向匹配 40%、方法创新 25%、工程价值 25%、摘要证据充分度 10%。在最终候选池中，另外按“现有 RAG 服务直接复用/适配价值 60% + 英语与技术精读价值 40%”选出一篇优先论文，必要时最多替换质量 Top 5 的最后一篇，并固定排在日报第 1 位。其余论文保持原质量排序，飞书仍只发送一条日报。模型被明确要求不得虚构引用量、GitHub 热度、实验结果或顶会状态。
 
+## 日报仅私发
+
+服务器持久配置 `shared/app.env` 设置 `FEISHU_RESEARCH_DIGEST_PRIVATE_ONLY=1` 后，论文日报只发给 `FEISHU_RESEARCH_RECIPIENT_OPEN_ID`，个人目标缺失或投递失败时不会回落群聊。日报去重也使用私聊渠道。`FEISHU_RESEARCH_CHAT_ID` 可继续供独立的 Codex reset 提醒使用，其路由不受此开关影响；原有报错私发策略保持不变。
+
 ## 空结果闸门（fail-closed）
 
 日报管道是静默的：一份「0 篇」的日报如果被标成 `delivered`，从外面看和正常的一天没有区别。因此产出为空时一律按失败处理：
@@ -102,19 +106,19 @@ ssh -i /absolute/path/to/ssh-key -L 5678:127.0.0.1:5678 deploy-user@example-host
 
 浏览器访问 <http://127.0.0.1:5678>。
 
-## Codex reset 独立提醒
+## Codex 与 AGY reset 独立提醒
 
-服务器可启用 `CODEX_RESETS_ENABLED=1`，使用 [Codex Resets 公共 API](https://codex-resets.com/api/docs) 的已执行事件列表。`regular` 显示为 Full reset；`banked` 表示发放储备重置额度。预测、待执行公告和用户自行使用储备额度的行为不触发提醒。
+服务器可启用 `CODEX_RESETS_ENABLED=1`（使用 [Codex Resets 公共 API](https://codex-resets.com/api/docs)）和 `AGY_RESETS_ENABLED=1`（通过 Streamable HTTP MCP 协议调用 `https://antigravityreset.online/mcp` 的 `get_reset_timeline`）。Codex 仅推已执行的 `regular`（Full reset）和 `banked`（储备重置额度）；AGY 仅推已核验全局重置事件。预测、待执行公告、`watch` / `signal` 社区猜测和用户自行使用储备额度的行为不触发提醒。
 
-- 每 300 秒检查一次，附加 0–60 秒随机错峰；使用 ETag 条件请求，尊重 `Retry-After`，失败时指数退避。
+- 两者均默认每 900 秒（15 分钟）检查一次，附加 0–60 秒随机错峰；Codex 使用 ETag 条件请求，两者均尊重 `Retry-After`，失败时指数退避。
 - 论文任务运行时暂缓检查。沿用原容器 CPU、内存限制，不调用模型。
-- PostgreSQL 会话锁及共享下次检查时间防止多实例重复轮询。
-- 首次成功抓取只建立历史基线。新事件按事件 ID、类型、目标去重，分别投递到现有群聊和配置的个人 `open_id`。
-- 一路投递失败只重试该路；进程重启保留历史及待投递状态。飞书请求使用持久化 UUID。
+- PostgreSQL 会话锁（`codex` 与 `agy` 使用独立锁号，互不阻塞）及共享下次检查时间防止多实例重复轮询。
+- 首次成功抓取只建立历史基线。新事件按事件 ID、类型、目标去重，分别投递到群聊 `FEISHU_RESEARCH_CHAT_ID` 与 `FEISHU_RESET_RECIPIENT_OPEN_IDS`（逗号分隔的多个个人 `open_id`，未设时回退 `FEISHU_RESEARCH_RECIPIENT_OPEN_ID`）。论文日报与空结果告警仍只发给 `FEISHU_RESEARCH_RECIPIENT_OPEN_ID`，不随重置多收件人扩大范围。
+- 一路投递失败只重试该路；进程重启保留历史及待投递状态。飞书请求使用持久化 UUID，并缓存 `tenant_access_token`（提前 5 分钟刷新）减少重复鉴权。
 - 飞书 UUID 去重窗口为一小时。网络结果不确定或发送后进程崩溃时，在 50 分钟内安全重试；超过窗口标为 `uncertain` 等待核对，避免盲目重复发送。
-- `GET /codex-resets/status`（仅服务器回环地址）可查看基线、下一次检查、退避原因和投递计数，不返回凭据或目标 ID。
+- `GET /codex-resets/status` 与 `GET /agy-resets/status`（仅服务器回环地址）可分别查看基线、下一次检查、退避原因和投递计数，不返回凭据或目标 ID。
 
-启用部署：`ENABLE_CODEX_RESETS=1 RUN_SMOKE=0 ./scripts/deploy-server.sh`。部署包只包含已提交的 Git 文件；不会打包 `.env` 或 `.deploy.env`。发布时间、源提交和配置备份共同构成回滚锚点。`RUN_SMOKE=0` 避免重新生成和投递论文日报；部署仍核验服务健康及监控初始化。
+启用部署：`ENABLE_CODEX_RESETS=1 ENABLE_AGY_RESETS=1 RUN_SMOKE=0 ./scripts/deploy-server.sh`。部署包只包含已提交的 Git 文件；不会打包 `.env` 或 `.deploy.env`。发布时间、源提交和配置备份共同构成回滚锚点。`RUN_SMOKE=0` 避免重新生成和投递论文日报；部署仍核验服务健康及监控初始化。
 
 集成测试使用独立 PostgreSQL 数据库 `reset_monitor_test`，设置 `RESET_TEST_DATABASE_URL` 后运行 `npm test`。测试覆盖双渠道、双类型、并发、重启、304、429、跨页失败和延迟执行的旧公告。
 
